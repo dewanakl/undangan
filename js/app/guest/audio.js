@@ -1,6 +1,4 @@
 import { progress } from './progress.js';
-import { util } from '../../common/util.js';
-import { cache } from '../../connection/cache.js';
 
 export const audio = (() => {
 
@@ -9,9 +7,9 @@ export const audio = (() => {
 
     /**
      * @param {boolean} [playOnOpen=true]
-     * @returns {Promise<void>}
+     * @returns {void}
      */
-    const load = async (playOnOpen = true) => {
+    const load = (playOnOpen = true) => {
 
         const url = document.body.getAttribute('data-audio');
         if (!url) {
@@ -23,28 +21,35 @@ export const audio = (() => {
          * @type {HTMLAudioElement|null}
          */
         let audioEl = null;
+        const music = document.getElementById('button-music');
+        let isPlay = false;
+        let audioAvailable = true;
 
         try {
-            audioEl = new Audio(await cache('audio').withForceCache().get(url, progress.getAbort()));
+            audioEl = new Audio();
             audioEl.loop = true;
             audioEl.muted = false;
             audioEl.autoplay = false;
             audioEl.controls = false;
+            audioEl.addEventListener('error', () => {
+                audioAvailable = false;
+                audioEl.pause();
+                music?.classList.add('d-none');
+            }, { once: true });
+            // Let the browser stream the original URL; WebKit can reject cached blob URLs.
+            audioEl.src = url;
 
             progress.complete('audio');
         } catch {
-            progress.invalid('audio');
+            progress.complete('audio', true);
             return;
         }
-
-        let isPlay = false;
-        const music = document.getElementById('button-music');
 
         /**
          * @returns {Promise<void>}
          */
         const play = async () => {
-            if (!navigator.onLine || !music) {
+            if (!audioAvailable || !navigator.onLine || !music) {
                 return;
             }
 
@@ -54,9 +59,10 @@ export const audio = (() => {
                 isPlay = true;
                 music.disabled = false;
                 music.innerHTML = statePlay;
-            } catch (err) {
+            } catch {
                 isPlay = false;
-                util.notify(err).error();
+                music.disabled = false;
+                music.innerHTML = statePause;
             }
         };
 
@@ -70,6 +76,10 @@ export const audio = (() => {
         };
 
         document.addEventListener('undangan.open', () => {
+            if (!music || !audioAvailable) {
+                return;
+            }
+
             music.classList.remove('d-none');
 
             if (playOnOpen) {
@@ -77,8 +87,8 @@ export const audio = (() => {
             }
         });
 
-        music.addEventListener('offline', pause);
-        music.addEventListener('click', () => isPlay ? pause() : play());
+        music?.addEventListener('offline', pause);
+        music?.addEventListener('click', () => isPlay ? pause() : play());
     };
 
     /**
