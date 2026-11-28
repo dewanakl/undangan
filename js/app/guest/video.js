@@ -1,127 +1,78 @@
 import { progress } from './progress.js';
-import { util } from '../../common/util.js';
-import { cache } from '../../connection/cache.js';
-import { HTTP_GET, request, HTTP_STATUS_OK, HTTP_STATUS_PARTIAL_CONTENT } from '../../connection/request.js';
 
 export const video = (() => {
-
-    /**
-     * @type {ReturnType<typeof cache>|null}
-     */
-    let c = null;
 
     /**
      * @returns {Promise<void>}
      */
     const load = () => {
         const wrap = document.getElementById('video-love-stroy');
-        if (!wrap || !wrap.hasAttribute('data-src')) {
+        const src = wrap?.getAttribute('data-src');
+        if (!src) {
             wrap?.remove();
             progress.complete('video', true);
             return Promise.resolve();
         }
 
-        const src = wrap.getAttribute('data-src');
-        if (!src) {
-            progress.complete('video', true);
-            return Promise.resolve();
-        }
-
         const vid = document.createElement('video');
-        vid.className = wrap.getAttribute('data-vid-class');
+        vid.className = wrap.getAttribute('data-vid-class') ?? '';
         vid.loop = true;
         vid.muted = true;
-        vid.controls = false;
+        vid.controls = true;
         vid.autoplay = false;
         vid.playsInline = true;
         vid.preload = 'metadata';
+        vid.disableRemotePlayback = true;
+        vid.disablePictureInPicture = true;
+        vid.controlsList = 'noremoteplayback nodownload noplaybackrate';
 
-        const observer = new IntersectionObserver((es) => es.forEach((e) => e.isIntersecting ? vid.play() : vid.pause()));
+        return new Promise((resolve) => {
+            let settled = false;
+            let observer = null;
 
-        /**
-         * @param {Blob} b
-         * @returns {void}
-         */
-        const prepareVideo = (b) => {
-            vid.preload = 'auto';
-            vid.controls = true;
-            vid.disableRemotePlayback = true;
-            vid.disablePictureInPicture = true;
-            vid.controlsList = 'noremoteplayback nodownload noplaybackrate';
-            vid.src = URL.createObjectURL(b);
-        };
-
-        /**
-         * @returns {Promise<Response>}
-         */
-        const fetchBasic = () => {
-            const bar = document.getElementById('progress-bar-video-love-stroy');
-            const inf = document.getElementById('progress-info-video-love-stroy');
-
-            return request(HTTP_GET, src).withNoBody().default({ 'Range': 'bytes=0-1' }).then((res) => {
-
-                if (res.status === HTTP_STATUS_OK) {
-                    vid.preload = 'none';
-                    vid.src = util.escapeHtml(src);
-                    wrap.appendChild(vid);
-
-                    return Promise.resolve();
+            /**
+             * @param {boolean} [skip=false]
+             * @returns {void}
+             */
+            const complete = (skip = false) => {
+                if (!settled) {
+                    settled = true;
+                    progress.complete('video', skip);
+                    resolve();
                 }
+            };
 
-                if (res.status !== HTTP_STATUS_PARTIAL_CONTENT) {
-                    throw new Error('failed to fetch video');
-                }
-
-                vid.addEventListener('error', () => progress.invalid('video'));
-                const loaded = new Promise((r) => vid.addEventListener('loadedmetadata', r, { once: true }));
-
-                vid.src = util.escapeHtml(src);
-                wrap.appendChild(vid);
-
-                return loaded;
-            }).then(() => {
+            vid.addEventListener('error', () => {
+                observer?.disconnect();
                 vid.pause();
-                vid.currentTime = 0;
-                progress.complete('video');
+                wrap.remove();
+                complete(true);
+            }, { once: true });
 
-                const height = vid.getBoundingClientRect().width * (vid.videoHeight / vid.videoWidth);
-                vid.style.height = `${height}px`;
-                wrap.style.height = `${height}px`;
+            vid.addEventListener('loadedmetadata', () => {
+                if (settled) {
+                    return;
+                }
 
-                return request(HTTP_GET, src).withRetry().withProgressFunc((a, b) => {
-                    const result = Number((a / b) * 100).toFixed(0) + '%';
+                observer = new IntersectionObserver((entries) => {
+                    entries.forEach((entry) => {
+                        if (entry.isIntersecting) {
+                            // Autoplay may be denied; native controls still allow a user to play.
+                            vid.play().catch(() => { /* Keep the controls available for a user gesture. */ });
+                        } else {
+                            vid.pause();
+                        }
+                    });
+                });
+                observer.observe(vid);
+                document.getElementById('video-love-stroy-loading')?.remove();
+                complete();
+            }, { once: true });
 
-                    bar.style.width = result;
-                    inf.innerText = result;
-                }).default();
-            }).then((res) => res.clone().blob().then((b) => {
-                const loaded = new Promise((r) => vid.addEventListener('loadedmetadata', r, { once: true }));
-                prepareVideo(b);
-                vid.load();
-                return loaded.then(() => res);
-            })).catch((err) => {
-                bar.style.backgroundColor = 'red';
-                inf.innerText = `Error loading video`;
-                console.error(err);
-            });
-        };
-
-        return c.has(src).then((res) => {
-            if (!res) {
-                return c.del(src).then(fetchBasic).then((r) => c.set(src, r));
-            }
-
-            return res.blob().then((b) => {
-                const loaded = new Promise((r) => vid.addEventListener('loadedmetadata', r, { once: true }));
-                prepareVideo(b);
-                wrap.appendChild(vid);
-                return loaded.then(() => progress.complete('video'));
-            });
-        }).then(() => {
-            observer.observe(vid);
-            vid.style.removeProperty('height');
-            wrap.style.removeProperty('height');
-            document.getElementById('video-love-stroy-loading')?.remove();
+            // Preserve the original URL so WebKit can issue its own media range requests.
+            vid.src = src;
+            wrap.appendChild(vid);
+            vid.load();
         });
     };
 
@@ -130,14 +81,8 @@ export const video = (() => {
      */
     const init = () => {
         progress.add();
-        c = cache('video').withForceCache();
-
-        return {
-            load,
-        };
+        return { load };
     };
 
-    return {
-        init,
-    };
+    return { init };
 })();
